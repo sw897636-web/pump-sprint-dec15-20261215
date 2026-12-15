@@ -25,7 +25,7 @@ const ARM_MAX_REAL = 65;         // past this the easy multiple is gone
 const ARM_MAX_AGE_SLOTS = 1200;  // only young coins
 const ARM_MIN_TRADES = 10;
 const FLOW_WINDOW_SLOTS = 300;   // reserve-growth measurement window
-const ARM_MIN_GROWTH = 14;       // SOL of real reserve gained in the window
+const ARM_MIN_GROWTH = 999;      // momentum sleeve off: graduation only
 const ARM_MIN_AVG_BUY = 1.0;     // average buy size in the window
 const CONFIRM_SLOTS = 400;       // wait this long after arming, then re-check
 const CONFIRM_KEEP = 0.9;        // reserve must still hold this share
@@ -33,7 +33,7 @@ const CONFIRM_PRICE_KEEP = 0.75; // and price must not have collapsed
 const SIGNAL_EXPIRY_SLOTS = 900; // stale signals are dropped, not queued
 const MAX_POSITION_COST = 0.2;   // momentum sleeve cost cap per coin
 const MAX_REAL_POSITIONS = 3;    // concurrent non-gate positions
-const EQUITY_HALT = 9.2;         // stop opening new risk below this equity
+const EQUITY_HALT = 9.5;         // stop opening new risk below this equity
 const MAX_SINGLE_BUY = 0.3;      // smaller clips, less curve impact
 const ADD_GAP_SLOTS = 25;
 const ADD_MIN_RETURN = 0.2;      // only add to positions already working
@@ -44,11 +44,13 @@ const TAKE_PROFIT = 2.5;
 const TIME_STOP_SLOTS = 4000;
 // Graduation sleeve: a curve that has gradually filled past half its real
 // reserve target usually completes; ride that last leg with real size.
-const GRAD_MIN_REAL = 52;
-const GRAD_MAX_REAL = 68;        // higher than this, the leg is already gone
-const GRAD_MAX_COST = 0.6;
+const GRAD_MIN_REAL = 55;
+const GRAD_MAX_REAL = 65;        // higher than this, the leg is already gone
+const GRAD_MIN_GROWTH = 8;       // still filling fast in the flow window
+const GRAD_MIN_AVG_BUY = 0.8;
+const GRAD_MAX_COST = 0.45;
 const GRAD_TAKE_PROFIT = 0.3;
-const GRAD_STOP_LOSS = -0.2;
+const GRAD_STOP_LOSS = -0.18;
 const GRAD_TRAIL_ARM = 0.25;
 const GRAD_TIME_STOP = 20000;
 const GATE_TARGET = 24;          // cheap round trips for the activity bar
@@ -325,6 +327,8 @@ function decide(slot: number): Json[] {
     if (holdings.has(c.mint) || hasPending(c.mint, 'buy')) continue;
     if (c.real < GRAD_MIN_REAL || c.real > GRAD_MAX_REAL) continue;
     if (slot - c.lastTradeSlot > 30) continue;
+    const gf = flowStats(c);
+    if (gf.growth < GRAD_MIN_GROWTH || gf.avgBuy < GRAD_MIN_AVG_BUY) continue;
     if (halted || committedCount() > MAX_REAL_POSITIONS) break;
     const cap = (c.real * maxOrderBps) / 10000;
     const size = Math.min(cap, MAX_SINGLE_BUY, cash * 0.25);
