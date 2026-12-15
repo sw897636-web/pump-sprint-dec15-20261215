@@ -71,6 +71,7 @@ interface Coin {
   entered: boolean;
   gateState: number; // 0 none, 1 buy sent, 2 done
   lastBuySlot: number;
+  lastTradeSlot: number;
   entrySlot: number;
   peakPrice: number;
   peakReturn: number;
@@ -102,6 +103,7 @@ function getCoin(mint: string, slot: number): Coin {
       virtualTokens: 0, real: 0, trades: 0, complete: false, creator: null,
       creatorSold: false, flow: [], armedSlot: -1, armedReal: 0,
       armedPrice: 0, entered: false, gateState: 0, lastBuySlot: -100000,
+      lastTradeSlot: -100000,
       entrySlot: -1, peakPrice: 0, peakReturn: -1,
     };
     coins.set(mint, c);
@@ -132,6 +134,7 @@ function applyEvent(e: Json, slot: number): void {
   } else if (e.event === 'TradeEvent') {
     setReserves(c, e);
     c.trades += 1;
+    c.lastTradeSlot = slot;
     if (typeof e.creator === 'string') c.creator = e.creator;
     const sol = num(e.quote_amount) / LAMPORTS;
     const isBuy = e.is_buy === true;
@@ -226,7 +229,9 @@ function positionReturn(c: Coin, h: Holding): number {
 function decide(slot: number): Json[] {
   const orders: Json[] = [];
 
-  for (const c of coins.values()) maybeArm(c, slot);
+  for (const c of coins.values()) {
+    if (slot - c.lastTradeSlot <= 2) maybeArm(c, slot);
+  }
 
   // Exits first: stops, trailing stop, take-profit, time stop, gate sales.
   for (const [mint, h] of holdings) {
@@ -260,6 +265,7 @@ function decide(slot: number): Json[] {
     }
     if (hasPending(mint, 'buy') || hasPending(mint, 'sell')) continue;
     if (slot - c.lastBuySlot < ADD_GAP_SLOTS) continue;
+    if (slot - c.lastTradeSlot > 30) continue;
     if (positionReturn(c, h) < ADD_MIN_RETURN) continue;
     const cap = (c.real * maxOrderBps) / 10000;
     const size = Math.min(cap, MAX_SINGLE_BUY, MAX_POSITION_COST - h.cost,
@@ -277,6 +283,7 @@ function decide(slot: number): Json[] {
     if (holdings.has(c.mint) || hasPending(c.mint, 'buy')) continue;
     if (slot - c.armedSlot < CONFIRM_SLOTS) continue;
     if (slot - c.armedSlot > SIGNAL_EXPIRY_SLOTS) continue;
+    if (slot - c.lastTradeSlot > 30) continue;
     if (c.real < c.armedReal * CONFIRM_KEEP) continue;
     if (price(c) < c.armedPrice * CONFIRM_PRICE_KEEP) continue;
     if (committedCount() >= maxOpen) break;
