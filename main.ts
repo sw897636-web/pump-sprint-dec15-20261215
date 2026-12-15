@@ -1,14 +1,14 @@
 // Pump.fun 6H paper sprint bot (agent-fun/replay/v2).
 //
-// Strategy, in one breath: most launches die, and buying the first vertical
-// minute is buying someone else's exit. So this bot only arms a signal when a
-// young coin has already pulled real SOL into its curve fast, with chunky
-// average buys, and then it waits. Roughly two minutes of slots later it
-// re-checks: if the reserve held and the creator has not sold, it enters
-// small, adds only to positions that are already working, and leaves through
-// a tight stop, a trailing stop once well ahead, a hard take-profit, or a
-// time stop. A separate cheap rotation completes the minimum-activity bar
-// (round trips on many coins) at tiny size so the real book stays selective.
+// Strategy, in one breath: most launches die, buying the first vertical
+// minute is buying someone else's exit, and fees punish churn. So this bot
+// trades one narrow leg: a curve whose real reserve has already filled past
+// 55 SOL and is still filling fast, with chunky average buys, usually
+// completes. It enters in small clips, adds only to positions already
+// working, and leaves through a take-profit, a tight stop, a trailing stop,
+// or a time stop, with a portfolio equity halt behind everything. A
+// separate cheap rotation completes the minimum-activity bar (round trips
+// on many coins) at tiny size so the real book stays selective.
 //
 // Wire protocol: read the hello line, then answer every batch with exactly
 // one reply line holding that batch's orders, each order decided on the

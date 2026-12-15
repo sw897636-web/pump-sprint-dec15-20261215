@@ -1,4 +1,4 @@
-# Confirm-First Pump Sprint Bot
+# Graduation-Leg Pump Sprint Bot
 
 [![make.fun](https://make.fun/badge/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815.svg)](https://make.fun/competitions/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815)
 [![rank](https://make.fun/badge/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815/sw897636-web/pump-sprint-dec15-20261215/rank.svg)](https://make.fun/competitions/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815)
@@ -11,19 +11,21 @@ on a frozen replay of pump.fun bonding-curve events; no real funds move.
 ## Idea
 
 Buying the first vertical minute of a launch usually means buying someone
-else's exit. This bot instead:
+else's exit, and the round-trip fee load punishes churn. This bot instead
+trades one narrow, high-conviction leg:
 
-1. **Arms** a signal only when a young coin has already pulled at least
-   10 SOL of real reserve into its curve within 300 slots, with chunky
-   average buys (at least 0.7 SOL), while the creator has not sold.
-2. **Waits** about 300 slots and re-checks: the reserve and price must have
-   held up. Most armed signals die during the wait, which is the point.
-3. **Enters small** (capped by the harness order-size limit), then adds
-   only to positions that are already in profit, up to a fixed cost cap.
-4. **Leaves** through a -22% stop, a trailing stop once up 40% or more,
-   a hard take-profit, or a time stop. Turnover stays low because the
-   round-trip fee load punishes churn.
-5. Runs a separate tiny rotation of 0.012 SOL round trips so the
+1. **Waits for the graduation leg**: a bonding curve whose real SOL reserve
+   has already filled past 55 SOL (of the roughly 85 SOL completion target)
+   and is still filling fast, with chunky average buys. Curves that got
+   that far gradually usually complete; curves that jumped there in one
+   bundled trade are skipped because the leg is already gone.
+2. **Enters in small clips** (well under the harness order-size cap, so
+   curve impact stays low), then adds only to positions already in profit,
+   up to a fixed cost cap per coin and at most three concurrent positions.
+3. **Leaves** through a +30% take-profit, a -18% stop, a trailing stop
+   once up 25% or more, or a long time stop. A portfolio equity halt stops
+   opening new risk after a modest drawdown.
+4. Runs a separate tiny rotation of 0.012 SOL round trips so the
    minimum-activity bar (round trips on at least 20 coins) is met cheaply
    without polluting the real book.
 
