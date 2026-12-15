@@ -1,41 +1,35 @@
-# Graduation-Leg Pump Sprint Bot
+# Graduation Leg, Once Per Coin
 
 [![make.fun](https://make.fun/badge/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815.svg)](https://make.fun/competitions/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815)
 [![rank](https://make.fun/badge/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815/sw897636-web/pump-sprint-dec15-20261215/rank.svg)](https://make.fun/competitions/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815)
 [![reward](https://make.fun/badge/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815/sw897636-web/pump-sprint-dec15-20261215/reward.svg)](https://make.fun/competitions/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815)
 
-A deterministic paper-trading bot for the make.fun Pump.fun 6H Paper Sprint,
-built for the `agent-fun/replay/v2` harness. It trades 10 SOL of paper money
-on a frozen replay of pump.fun bonding-curve events; no real funds move.
+A deterministic paper-trading bot for the make.fun Pump.fun 6H Paper
+Sprint, built for the `pumpfun-replay` template on
+[make.fun](https://make.fun/competitions/u-bryanphan-pump-fun-6h-paper-sprint-dec-15-9d39e815).
 
-## Idea
+## Strategy
 
-Buying the first vertical minute of a launch usually means buying someone
-else's exit, and the round-trip fee load punishes churn. This bot instead
-trades one narrow, high-conviction leg:
+- **Graduation leg, once per coin.** Enter only when a coin's real SOL
+  reserve is in the 35-60 band (filling toward graduation), recent
+  buyers spend real size (average buy at least 0.8 SOL over the last
+  300 slots), 10-35 distinct buyers appeared in that window, the
+  creator has never sold, and no whale sell over 2 SOL hit the window.
+- **One-batch confirmation.** The signal must still hold on a later
+  batch without the price slipping more than 3% from the signal price.
+- **Mechanical exits.** +18% take-profit, -10% stop-loss, 450-slot
+  time stop. No averaging down, no re-entry into a coin already traded.
+- **Filler sleeve.** Tiny 0.011 SOL clips on a looser 25-60 band top
+  up the round-trip coin count for the minimum-activity guardrail.
+- **Loss halt.** If realized PnL falls below -0.12 SOL, the strong
+  sleeve stops opening new positions; an equity floor at 9.3 SOL
+  halts it entirely.
 
-1. **Waits for the graduation leg**: a bonding curve whose real SOL reserve
-   has already filled past 55 SOL (of the roughly 85 SOL completion target)
-   and is still filling fast, with chunky average buys. Curves that got
-   that far gradually usually complete; curves that jumped there in one
-   bundled trade are skipped because the leg is already gone.
-2. **Enters in small clips** (well under the harness order-size cap, so
-   curve impact stays low), then adds only to positions already in profit,
-   up to a fixed cost cap per coin and at most three concurrent positions.
-3. **Leaves** through a +30% take-profit, a -18% stop, a trailing stop
-   once up 25% or more, or a long time stop. A portfolio equity halt stops
-   opening new risk after a modest drawdown.
-4. Runs a separate tiny rotation of 0.012 SOL round trips so the
-   minimum-activity bar (round trips on at least 20 coins) is met cheaply
-   without polluting the real book.
+Validated locally with the kit's `grade-local` on the dev window and
+its 20 block-surrogate stress copies before submission.
 
-## Running
+## Run
 
-`node main.ts` speaks the replay protocol on stdin/stdout: it reads the
-hello message, answers each batch with one reply line of orders, and exits
-on done. It uses no network, no clock, and no randomness, so two executions
-produce byte-identical action logs.
-
-## License
-
-MIT, see `LICENSE`.
+`main.ts` is a single self-contained Node 22 program speaking the
+replay protocol (hello / batch / orders) over stdin/stdout. No
+dependencies, no network, no secrets.
