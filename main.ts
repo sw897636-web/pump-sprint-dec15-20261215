@@ -25,13 +25,13 @@ const ARM_MAX_REAL = 65;         // past this the easy multiple is gone
 const ARM_MAX_AGE_SLOTS = 1200;  // only young coins
 const ARM_MIN_TRADES = 10;
 const FLOW_WINDOW_SLOTS = 300;   // reserve-growth measurement window
-const ARM_MIN_GROWTH = 10;       // SOL of real reserve gained in the window
-const ARM_MIN_AVG_BUY = 0.7;     // average buy size in the window
-const CONFIRM_SLOTS = 350;       // wait this long after arming, then re-check
+const ARM_MIN_GROWTH = 14;       // SOL of real reserve gained in the window
+const ARM_MIN_AVG_BUY = 1.0;     // average buy size in the window
+const CONFIRM_SLOTS = 400;       // wait this long after arming, then re-check
 const CONFIRM_KEEP = 0.9;        // reserve must still hold this share
 const CONFIRM_PRICE_KEEP = 0.75; // and price must not have collapsed
 const SIGNAL_EXPIRY_SLOTS = 900; // stale signals are dropped, not queued
-const MAX_POSITION_COST = 0.7;   // SOL of cost per coin, adds included
+const MAX_POSITION_COST = 0.35;  // momentum sleeve cost cap per coin
 const MAX_SINGLE_BUY = 0.5;
 const ADD_GAP_SLOTS = 25;
 const ADD_MIN_RETURN = 0.2;      // only add to positions already working
@@ -40,6 +40,15 @@ const TRAIL_ARM_RETURN = 0.4;    // trailing stop wakes up past this return
 const TRAIL_GIVEBACK = 0.18;     // exit after giving back this share of peak
 const TAKE_PROFIT = 2.5;
 const TIME_STOP_SLOTS = 4000;
+// Graduation sleeve: a curve that has gradually filled past half its real
+// reserve target usually completes; ride that last leg with real size.
+const GRAD_MIN_REAL = 52;
+const GRAD_MAX_REAL = 68;        // higher than this, the leg is already gone
+const GRAD_MAX_COST = 1.6;
+const GRAD_TAKE_PROFIT = 0.4;
+const GRAD_STOP_LOSS = -0.25;
+const GRAD_TRAIL_ARM = 0.25;
+const GRAD_TIME_STOP = 20000;
 const GATE_TARGET = 24;          // cheap round trips for the activity bar
 const GATE_SIZE = 0.012;         // just above the 0.01 SOL round-trip floor
 const GATE_MIN_REAL = 1.5;
@@ -72,6 +81,7 @@ interface Coin {
   gateState: number; // 0 none, 1 buy sent, 2 done
   lastBuySlot: number;
   lastTradeSlot: number;
+  sleeve: number; // 0 none, 1 momentum, 2 graduation
   entrySlot: number;
   peakPrice: number;
   peakReturn: number;
@@ -103,7 +113,7 @@ function getCoin(mint: string, slot: number): Coin {
       virtualTokens: 0, real: 0, trades: 0, complete: false, creator: null,
       creatorSold: false, flow: [], armedSlot: -1, armedReal: 0,
       armedPrice: 0, entered: false, gateState: 0, lastBuySlot: -100000,
-      lastTradeSlot: -100000,
+      lastTradeSlot: -100000, sleeve: 0,
       entrySlot: -1, peakPrice: 0, peakReturn: -1,
     };
     coins.set(mint, c);
@@ -249,10 +259,14 @@ function decide(slot: number): Json[] {
     if (p > c.peakPrice) c.peakPrice = p;
     if (ret > c.peakReturn) c.peakReturn = ret;
     const held = c.entrySlot >= 0 ? slot - c.entrySlot : 0;
-    const trailHit = c.peakReturn >= TRAIL_ARM_RETURN &&
+    const grad = c.sleeve === 2;
+    const trailArm = grad ? GRAD_TRAIL_ARM : TRAIL_ARM_RETURN;
+    const trailHit = c.peakReturn >= trailArm &&
       c.peakPrice > 0 && p < c.peakPrice * (1 - TRAIL_GIVEBACK);
-    if (ret <= STOP_LOSS || ret >= TAKE_PROFIT || trailHit ||
-        held > TIME_STOP_SLOTS) {
+    const stop = grad ? GRAD_STOP_LOSS : STOP_LOSS;
+    const target = grad ? GRAD_TAKE_PROFIT : TAKE_PROFIT;
+    const timeStop = grad ? GRAD_TIME_STOP : TIME_STOP_SLOTS;
+    if (ret <= stop || ret >= target || trailHit || held > timeStop) {
       orders.push(sellOrder(mint, h.tokens));
     }
   }
@@ -260,20 +274,41 @@ function decide(slot: number): Json[] {
   // Adds: only into strength, spaced out, capped by total cost.
   for (const [mint, h] of holdings) {
     const c = coins.get(mint);
-    if (!c || c.complete || h.cost < 0.02 || h.cost >= MAX_POSITION_COST) {
-      continue;
-    }
+    if (!c || c.complete || h.cost < 0.02) continue;
+    const costCap = c.sleeve === 2 ? GRAD_MAX_COST : MAX_POSITION_COST;
+    if (h.cost >= costCap) continue;
     if (hasPending(mint, 'buy') || hasPending(mint, 'sell')) continue;
     if (slot - c.lastBuySlot < ADD_GAP_SLOTS) continue;
     if (slot - c.lastTradeSlot > 30) continue;
-    if (positionReturn(c, h) < ADD_MIN_RETURN) continue;
+    const minRet = c.sleeve === 2 ? -0.1 : ADD_MIN_RETURN;
+    if (positionReturn(c, h) < minRet) continue;
     const cap = (c.real * maxOrderBps) / 10000;
-    const size = Math.min(cap, MAX_SINGLE_BUY, MAX_POSITION_COST - h.cost,
+    const size = Math.min(cap, MAX_SINGLE_BUY, costCap - h.cost,
       cash * 0.25);
     if (size >= 0.05) {
       orders.push(buyOrder(mint, size));
       c.lastBuySlot = slot;
     }
+  }
+
+  // Graduation entries: reserve filled past half, still trading, not done.
+  for (const c of coins.values()) {
+    if (orders.length >= 12) break;
+    if (c.entered || c.complete || c.gateState !== 0) continue;
+    if (holdings.has(c.mint) || hasPending(c.mint, 'buy')) continue;
+    if (c.real < GRAD_MIN_REAL || c.real > GRAD_MAX_REAL) continue;
+    if (slot - c.lastTradeSlot > 30) continue;
+    if (committedCount() >= maxOpen) break;
+    const cap = (c.real * maxOrderBps) / 10000;
+    const size = Math.min(cap, MAX_SINGLE_BUY, cash * 0.25);
+    if (size < 0.05) continue;
+    orders.push(buyOrder(c.mint, size));
+    c.entered = true;
+    c.sleeve = 2;
+    c.entrySlot = slot;
+    c.lastBuySlot = slot;
+    c.peakPrice = price(c);
+    c.peakReturn = -1;
   }
 
   // Entries: armed signals that survived the confirmation wait.
@@ -292,6 +327,7 @@ function decide(slot: number): Json[] {
     if (size < 0.05) continue;
     orders.push(buyOrder(c.mint, size));
     c.entered = true;
+    c.sleeve = 1;
     c.entrySlot = slot;
     c.lastBuySlot = slot;
     c.peakPrice = price(c);
