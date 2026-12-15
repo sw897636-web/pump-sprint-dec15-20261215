@@ -31,7 +31,9 @@ const CONFIRM_SLOTS = 400;       // wait this long after arming, then re-check
 const CONFIRM_KEEP = 0.9;        // reserve must still hold this share
 const CONFIRM_PRICE_KEEP = 0.75; // and price must not have collapsed
 const SIGNAL_EXPIRY_SLOTS = 900; // stale signals are dropped, not queued
-const MAX_POSITION_COST = 0.35;  // momentum sleeve cost cap per coin
+const MAX_POSITION_COST = 0.25;  // momentum sleeve cost cap per coin
+const MAX_REAL_POSITIONS = 3;    // concurrent non-gate positions
+const EQUITY_HALT = 8.7;         // stop opening new risk below this equity
 const MAX_SINGLE_BUY = 0.5;
 const ADD_GAP_SLOTS = 25;
 const ADD_MIN_RETURN = 0.2;      // only add to positions already working
@@ -44,7 +46,7 @@ const TIME_STOP_SLOTS = 4000;
 // reserve target usually completes; ride that last leg with real size.
 const GRAD_MIN_REAL = 52;
 const GRAD_MAX_REAL = 68;        // higher than this, the leg is already gone
-const GRAD_MAX_COST = 1.6;
+const GRAD_MAX_COST = 0.9;
 const GRAD_TAKE_PROFIT = 0.4;
 const GRAD_STOP_LOSS = -0.25;
 const GRAD_TRAIL_ARM = 0.25;
@@ -236,8 +238,18 @@ function positionReturn(c: Coin, h: Holding): number {
   return value / h.cost - 1;
 }
 
+function equity(): number {
+  let eq = cash;
+  for (const [mint, h] of holdings) {
+    const c = coins.get(mint);
+    if (c) eq += Number(h.tokens) * price(c) * 0.9875;
+  }
+  return eq;
+}
+
 function decide(slot: number): Json[] {
   const orders: Json[] = [];
+  const halted = equity() < EQUITY_HALT;
 
   for (const c of coins.values()) {
     if (slot - c.lastTradeSlot <= 2) maybeArm(c, slot);
@@ -280,8 +292,8 @@ function decide(slot: number): Json[] {
     if (hasPending(mint, 'buy') || hasPending(mint, 'sell')) continue;
     if (slot - c.lastBuySlot < ADD_GAP_SLOTS) continue;
     if (slot - c.lastTradeSlot > 30) continue;
-    const minRet = c.sleeve === 2 ? -0.1 : ADD_MIN_RETURN;
-    if (positionReturn(c, h) < minRet) continue;
+    const minRet = c.sleeve === 2 ? 0.05 : ADD_MIN_RETURN;
+    if (halted || positionReturn(c, h) < minRet) continue;
     const cap = (c.real * maxOrderBps) / 10000;
     const size = Math.min(cap, MAX_SINGLE_BUY, costCap - h.cost,
       cash * 0.25);
@@ -298,7 +310,7 @@ function decide(slot: number): Json[] {
     if (holdings.has(c.mint) || hasPending(c.mint, 'buy')) continue;
     if (c.real < GRAD_MIN_REAL || c.real > GRAD_MAX_REAL) continue;
     if (slot - c.lastTradeSlot > 30) continue;
-    if (committedCount() >= maxOpen) break;
+    if (halted || committedCount() > MAX_REAL_POSITIONS) break;
     const cap = (c.real * maxOrderBps) / 10000;
     const size = Math.min(cap, MAX_SINGLE_BUY, cash * 0.25);
     if (size < 0.05) continue;
@@ -321,7 +333,7 @@ function decide(slot: number): Json[] {
     if (slot - c.lastTradeSlot > 30) continue;
     if (c.real < c.armedReal * CONFIRM_KEEP) continue;
     if (price(c) < c.armedPrice * CONFIRM_PRICE_KEEP) continue;
-    if (committedCount() >= maxOpen) break;
+    if (halted || committedCount() > MAX_REAL_POSITIONS) break;
     const cap = (c.real * maxOrderBps) / 10000;
     const size = Math.min(cap, MAX_SINGLE_BUY, cash * 0.25);
     if (size < 0.05) continue;
