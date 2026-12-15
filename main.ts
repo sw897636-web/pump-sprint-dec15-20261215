@@ -27,14 +27,15 @@ const ARM_MIN_TRADES = 10;
 const FLOW_WINDOW_SLOTS = 300;   // reserve-growth measurement window
 const ARM_MIN_GROWTH = 10;       // SOL of real reserve gained in the window
 const ARM_MIN_AVG_BUY = 0.7;     // average buy size in the window
-const CONFIRM_SLOTS = 300;       // wait this long after arming, then re-check
+const CONFIRM_SLOTS = 350;       // wait this long after arming, then re-check
 const CONFIRM_KEEP = 0.9;        // reserve must still hold this share
 const CONFIRM_PRICE_KEEP = 0.75; // and price must not have collapsed
-const MAX_POSITION_COST = 0.8;   // SOL of cost per coin, adds included
+const SIGNAL_EXPIRY_SLOTS = 900; // stale signals are dropped, not queued
+const MAX_POSITION_COST = 0.7;   // SOL of cost per coin, adds included
 const MAX_SINGLE_BUY = 0.5;
 const ADD_GAP_SLOTS = 25;
-const ADD_MIN_RETURN = 0.1;      // only add to positions already working
-const STOP_LOSS = -0.22;
+const ADD_MIN_RETURN = 0.2;      // only add to positions already working
+const STOP_LOSS = -0.2;
 const TRAIL_ARM_RETURN = 0.4;    // trailing stop wakes up past this return
 const TRAIL_GIVEBACK = 0.18;     // exit after giving back this share of peak
 const TAKE_PROFIT = 2.5;
@@ -275,6 +276,7 @@ function decide(slot: number): Json[] {
     if (c.armedSlot < 0 || c.entered || c.complete || c.creatorSold) continue;
     if (holdings.has(c.mint) || hasPending(c.mint, 'buy')) continue;
     if (slot - c.armedSlot < CONFIRM_SLOTS) continue;
+    if (slot - c.armedSlot > SIGNAL_EXPIRY_SLOTS) continue;
     if (c.real < c.armedReal * CONFIRM_KEEP) continue;
     if (price(c) < c.armedPrice * CONFIRM_PRICE_KEEP) continue;
     if (committedCount() >= maxOpen) break;
