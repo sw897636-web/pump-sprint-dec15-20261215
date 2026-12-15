@@ -44,9 +44,9 @@ const TAKE_PROFIT = 2.5;
 const TIME_STOP_SLOTS = 4000;
 // Graduation sleeve: a curve that has gradually filled past half its real
 // reserve target usually completes; ride that last leg with real size.
-const GRAD_MIN_REAL = 50;
+const GRAD_MIN_REAL = 55;
 const GRAD_MAX_REAL = 65;        // higher than this, the leg is already gone
-const GRAD_MIN_GROWTH = 6;       // still filling fast in the flow window
+const GRAD_MIN_GROWTH = 8;       // still filling fast in the flow window
 const GRAD_MIN_AVG_BUY = 0.8;
 const GRAD_MAX_COST = 0.45;
 const GRAD_TAKE_PROFIT = 0.3;
