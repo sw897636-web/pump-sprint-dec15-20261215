@@ -31,10 +31,10 @@ const CONFIRM_SLOTS = 400;       // wait this long after arming, then re-check
 const CONFIRM_KEEP = 0.9;        // reserve must still hold this share
 const CONFIRM_PRICE_KEEP = 0.75; // and price must not have collapsed
 const SIGNAL_EXPIRY_SLOTS = 900; // stale signals are dropped, not queued
-const MAX_POSITION_COST = 0.25;  // momentum sleeve cost cap per coin
+const MAX_POSITION_COST = 0.2;   // momentum sleeve cost cap per coin
 const MAX_REAL_POSITIONS = 3;    // concurrent non-gate positions
-const EQUITY_HALT = 8.7;         // stop opening new risk below this equity
-const MAX_SINGLE_BUY = 0.5;
+const EQUITY_HALT = 9.2;         // stop opening new risk below this equity
+const MAX_SINGLE_BUY = 0.3;      // smaller clips, less curve impact
 const ADD_GAP_SLOTS = 25;
 const ADD_MIN_RETURN = 0.2;      // only add to positions already working
 const STOP_LOSS = -0.2;
@@ -46,9 +46,9 @@ const TIME_STOP_SLOTS = 4000;
 // reserve target usually completes; ride that last leg with real size.
 const GRAD_MIN_REAL = 52;
 const GRAD_MAX_REAL = 68;        // higher than this, the leg is already gone
-const GRAD_MAX_COST = 0.9;
-const GRAD_TAKE_PROFIT = 0.4;
-const GRAD_STOP_LOSS = -0.25;
+const GRAD_MAX_COST = 0.6;
+const GRAD_TAKE_PROFIT = 0.3;
+const GRAD_STOP_LOSS = -0.2;
 const GRAD_TRAIL_ARM = 0.25;
 const GRAD_TIME_STOP = 20000;
 const GATE_TARGET = 24;          // cheap round trips for the activity bar
@@ -76,6 +76,8 @@ interface Coin {
   creator: string | null;
   creatorSold: boolean;
   flow: FlowTick[];
+  flowBuySol: number;
+  flowBuys: number;
   armedSlot: number;
   armedReal: number;
   armedPrice: number;
@@ -102,6 +104,8 @@ let orderSeq = 0;
 let gateDone = 0;
 let maxOpen = 5;
 let maxOrderBps = 100;
+let gateInFlight = 0;
+const touched: Coin[] = [];
 
 function num(v: unknown): number {
   return typeof v === 'string' ? Number(v) : typeof v === 'number' ? v : 0;
@@ -113,7 +117,8 @@ function getCoin(mint: string, slot: number): Coin {
     c = {
       mint, createdSlot: null, firstSeenSlot: slot, virtualSol: 0,
       virtualTokens: 0, real: 0, trades: 0, complete: false, creator: null,
-      creatorSold: false, flow: [], armedSlot: -1, armedReal: 0,
+      creatorSold: false, flow: [], flowBuySol: 0, flowBuys: 0,
+      armedSlot: -1, armedReal: 0,
       armedPrice: 0, entered: false, gateState: 0, lastBuySlot: -100000,
       lastTradeSlot: -100000, sleeve: 0,
       entrySlot: -1, peakPrice: 0, peakReturn: -1,
@@ -156,10 +161,27 @@ function applyEvent(e: Json, slot: number): void {
     c.flow.push({
       slot, real: c.real, buySol: isBuy ? sol : 0, buys: isBuy ? 1 : 0,
     });
-    while (c.flow.length > 0 && c.flow[0].slot < slot - FLOW_WINDOW_SLOTS) {
-      c.flow.shift();
+    if (isBuy) {
+      c.flowBuySol += sol;
+      c.flowBuys += 1;
     }
-    if (c.flow.length > 3000) c.flow.splice(0, c.flow.length - 3000);
+    let drop = 0;
+    while (drop < c.flow.length &&
+        c.flow[drop].slot < slot - FLOW_WINDOW_SLOTS) {
+      c.flowBuySol -= c.flow[drop].buySol;
+      c.flowBuys -= c.flow[drop].buys;
+      drop += 1;
+    }
+    if (drop > 0) c.flow.splice(0, drop);
+    if (c.flow.length > 3000) {
+      const excess = c.flow.length - 3000;
+      for (let i = 0; i < excess; i += 1) {
+        c.flowBuySol -= c.flow[i].buySol;
+        c.flowBuys -= c.flow[i].buys;
+      }
+      c.flow.splice(0, excess);
+    }
+    touched.push(c);
   } else if (e.event === 'CompleteEvent') {
     c.complete = true;
   }
@@ -207,15 +229,9 @@ function sellOrder(mint: string, tokens: bigint): Json {
 
 function flowStats(c: Coin): { growth: number; avgBuy: number } {
   if (c.flow.length === 0) return { growth: 0, avgBuy: 0 };
-  let buySol = 0;
-  let buys = 0;
-  for (const t of c.flow) {
-    buySol += t.buySol;
-    buys += t.buys;
-  }
   return {
     growth: c.real - c.flow[0].real,
-    avgBuy: buys > 0 ? buySol / buys : 0,
+    avgBuy: c.flowBuys > 0 ? c.flowBuySol / c.flowBuys : 0,
   };
 }
 
@@ -251,9 +267,7 @@ function decide(slot: number): Json[] {
   const orders: Json[] = [];
   const halted = equity() < EQUITY_HALT;
 
-  for (const c of coins.values()) {
-    if (slot - c.lastTradeSlot <= 2) maybeArm(c, slot);
-  }
+  for (const c of touched) maybeArm(c, slot);
 
   // Exits first: stops, trailing stop, take-profit, time stop, gate sales.
   for (const [mint, h] of holdings) {
@@ -263,6 +277,7 @@ function decide(slot: number): Json[] {
       orders.push(sellOrder(mint, h.tokens));
       c.gateState = 2;
       gateDone += 1;
+      gateInFlight -= 1;
       continue;
     }
     if (h.cost < 0.02) continue;
@@ -304,7 +319,7 @@ function decide(slot: number): Json[] {
   }
 
   // Graduation entries: reserve filled past half, still trading, not done.
-  for (const c of coins.values()) {
+  for (const c of touched) {
     if (orders.length >= 12) break;
     if (c.entered || c.complete || c.gateState !== 0) continue;
     if (holdings.has(c.mint) || hasPending(c.mint, 'buy')) continue;
@@ -324,7 +339,7 @@ function decide(slot: number): Json[] {
   }
 
   // Entries: armed signals that survived the confirmation wait.
-  for (const c of coins.values()) {
+  for (const c of touched) {
     if (orders.length >= 12) break;
     if (c.armedSlot < 0 || c.entered || c.complete || c.creatorSold) continue;
     if (holdings.has(c.mint) || hasPending(c.mint, 'buy')) continue;
@@ -348,14 +363,15 @@ function decide(slot: number): Json[] {
 
   // Gate rotation: tiny round trips on liquid coins we are not trading.
   if (gateDone < GATE_TARGET && committedCount() < maxOpen - 1) {
-    for (const c of coins.values()) {
-      if (gateDone + countGateInFlight() >= GATE_TARGET) break;
+    for (const c of touched) {
+      if (gateDone + gateInFlight >= GATE_TARGET) break;
       if (c.gateState !== 0 || c.entered || c.complete) continue;
       if (holdings.has(c.mint) || hasPending(c.mint, 'buy')) continue;
       if (c.real < GATE_MIN_REAL) continue;
       if (committedCount() >= maxOpen - 1) break;
       orders.push(buyOrder(c.mint, GATE_SIZE));
       c.gateState = 1;
+      gateInFlight += 1;
       break; // one at a time keeps slots free for real positions
     }
   }
@@ -363,13 +379,8 @@ function decide(slot: number): Json[] {
   return orders.slice(0, 16);
 }
 
-function countGateInFlight(): number {
-  let n = 0;
-  for (const c of coins.values()) if (c.gateState === 1) n += 1;
-  return n;
-}
-
 function applyBatch(batch: Json): void {
+  touched.length = 0;
   const slot = num(batch.slot);
   const fills = Array.isArray(batch.fills) ? batch.fills : [];
   for (const f of fills as Json[]) {
